@@ -1,0 +1,88 @@
+{% load static %}
+<!doctype html>
+<html lang="pl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Discord Clone</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'chat/styles.css' %}">
+    <script src="{% static 'chat/app.js' %}" defer></script>
+</head>
+<body>
+    <div class="shell">
+        <aside class="servers" aria-label="Serwery">
+            <button class="server-dot active" title="Uczelniany Discord">UD</button>
+        </aside>
+
+        <aside class="channels">
+            <div class="workspace-title">
+                <strong id="communityName">Serwer</strong>
+                <form action="{% url 'logout' %}" method="post">
+                    {% csrf_token %}
+                    <button class="ghost" type="submit">Wyjdź</button>
+                </form>
+            </div>
+            <a class="btn btn-sm btn-outline-light w-100 mb-2" href="{% url 'profile' %}">Edytuj profil</a>
+            <input id="searchInput" class="form-control form-control-sm search-input" placeholder="Szukaj użytkowników i kanałów">
+            <div id="searchResults" class="search-results"></div>
+
+            <section>
+                <div class="section-heading">Kanały</div>
+                <div id="channelList" class="channel-list"></div>
+            </section>
+            <section>
+                <div class="section-heading">Wiadomości prywatne</div>
+                <div id="dmList" class="channel-list"></div>
+            </section>
+            <form id="channelForm" class="compact-form hidden">
+                <input name="name" placeholder="nowy-kanal" maxlength="60">
+                <select name="type">
+                    <option value="text">tekstowy</option>
+                    <option value="voice">głosowy</option>
+                </select>
+                <select name="role">
+                    <option value="">publiczny</option>
+                </select>
+                <button class="btn btn-primary" type="submit">Dodaj kanał</button>
+            </form>
+        </aside>
+
+        <main class="chat">
+            <header class="chat-header">
+                <div>
+                    <span id="channelIcon">#</span>
+                    <strong id="channelName">kanał</strong>
+                </div>
+                <span id="accessHint"></span>
+            </header>
+            <div id="messages" class="messages"></div>
+            <form id="messageForm" class="message-form" enctype="multipart/form-data">
+                <input id="messageInput" name="body" autocomplete="off" placeholder="Napisz wiadomość...">
+                <input id="imageInput" name="image" type="file" accept="image/*" title="Obraz">
+                <input id="audioInput" name="audio" type="file" accept="audio/*" title="Audio">
+                <button class="btn btn-primary" type="submit">Wyślij</button>
+            </form>
+        </main>
+
+        <aside class="members">
+            <div class="section-heading">Użytkownicy</div>
+            <div id="memberList" class="member-list"></div>
+
+            <div id="rolePanel" class="role-panel hidden">
+                <div class="section-heading">Role i dostęp</div>
+                <form id="roleForm" class="compact-form">
+                    <input name="name" placeholder="Nazwa roli" maxlength="40">
+                    <input name="color" type="color" value="#5865f2">
+                    <label class="check"><input type="checkbox" name="can_manage_roles"> role</label>
+                    <label class="check"><input type="checkbox" name="can_manage_channels"> kanały</label>
+                    <label class="check"><input type="checkbox" name="can_manage_messages"> wiadomości</label>
+                    <label class="check"><input type="checkbox" name="can_block_users"> blokady</label>
+                    <button class="btn btn-primary" type="submit">Dodaj rolę</button>
+                </form>
+                <div id="roleAssignments" class="role-assignments"></div>
+            </div>
+        </aside>
+    </div>
+</body>
+</html>

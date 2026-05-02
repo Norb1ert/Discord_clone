@@ -1,0 +1,25 @@
+{% load static %}
+<!doctype html>
+<html lang="pl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Profil - Discord Clone</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'chat/styles.css' %}">
+</head>
+<body class="auth-page">
+    <main class="auth-box">
+        <h1>Profil</h1>
+        <form method="post" enctype="multipart/form-data" class="auth-form">
+            {% csrf_token %}
+            {{ form.non_field_errors }}
+            <label>Email {{ form.email }} {{ form.email.errors }}</label>
+            <label>Avatar {{ form.avatar }} {{ form.avatar.errors }}</label>
+            <label>Opis {{ form.bio }} {{ form.bio.errors }}</label>
+            <button class="btn btn-primary" type="submit">Zapisz</button>
+        </form>
+        <a href="{% url 'app' %}">Wróć do aplikacji</a>
+    </main>
+</body>
+</html>
