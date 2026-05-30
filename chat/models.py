@@ -112,6 +112,26 @@ class VoicePresence(models.Model):
         return f'{self.user} on {self.channel}'
 
 
+class VoiceSignal(models.Model):
+    OFFER = 'offer'
+    ANSWER = 'answer'
+    CANDIDATE = 'candidate'
+    SIGNAL_TYPES = [(OFFER, 'Offer'), (ANSWER, 'Answer'), (CANDIDATE, 'ICE candidate')]
+
+    channel = models.ForeignKey(Channel, on_delete=models.CASCADE, related_name='voice_signals')
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='sent_voice_signals')
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='received_voice_signals')
+    signal_type = models.CharField(max_length=12, choices=SIGNAL_TYPES)
+    payload = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return f'{self.signal_type}: {self.sender} -> {self.recipient}'
+
+
 class Message(models.Model):
     channel = models.ForeignKey(Channel, on_delete=models.CASCADE, related_name='messages', blank=True, null=True)
     dm_thread = models.ForeignKey('DirectThread', on_delete=models.CASCADE, related_name='messages', blank=True, null=True)

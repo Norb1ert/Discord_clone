@@ -1,8 +1,10 @@
+import json
+
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 
-from .models import Channel, Community, DirectThread, Membership, Message, UserReport, VoicePresence
+from .models import Channel, Community, DirectThread, Membership, Message, UserReport, VoicePresence, VoiceSignal
 from .views import ensure_demo_workspace
 
 
@@ -112,6 +114,32 @@ class ChatFlowTests(TestCase):
         self.assertTrue(join_response.json()['channel']['in_voice'])
         self.assertEqual(leave_response.status_code, 200)
         self.assertFalse(VoicePresence.objects.filter(channel=voice, user=self.owner).exists())
+
+    def test_voice_signal_can_be_sent_to_channel_participant(self):
+        student = User.objects.create_user(username='student', password='pass12345')
+        ensure_demo_workspace(student)
+        voice = Channel.objects.get(community=self.community, name='spotkanie-glosowe')
+        student_client = Client()
+        self.client.login(username='owner', password='pass12345')
+        student_client.login(username='student', password='pass12345')
+        self.client.post(reverse('join_voice_channel', args=[voice.id]))
+        student_client.post(reverse('join_voice_channel', args=[voice.id]))
+
+        response = self.client.post(
+            reverse('voice_signal', args=[voice.id]),
+            data=json.dumps({
+                'recipient_id': student.id,
+                'type': 'offer',
+                'payload': {'type': 'offer', 'sdp': 'test-sdp'},
+            }),
+            content_type='application/json',
+        )
+        state_response = student_client.get(reverse('voice_state', args=[voice.id]))
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(VoiceSignal.objects.filter(channel=voice, sender=self.owner, recipient=student).exists())
+        self.assertEqual(state_response.status_code, 200)
+        self.assertEqual(state_response.json()['signals'][0]['payload']['sdp'], 'test-sdp')
 
     def test_user_can_report_another_member(self):
         student = User.objects.create_user(username='student', password='pass12345')

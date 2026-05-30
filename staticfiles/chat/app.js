@@ -6,6 +6,16 @@ const state = {
     mode: 'channel',
     lastMessageId: 0,
     stream: null,
+    voice: {
+        channelId: null,
+        localStream: null,
+        peers: {},
+        pollTimer: null,
+        signalCursor: 0,
+        muted: false,
+        deafened: false,
+        status: '',
+    },
 };
 
 const els = {
@@ -171,6 +181,9 @@ function renderManagement() {
 }
 
 async function selectChannel(id) {
+    if (state.voice.channelId && state.voice.channelId !== id) {
+        await leaveVoice(state.voice.channelId);
+    }
     state.mode = 'channel';
     state.dm = null;
     state.channel = state.community.channels.find((channel) => channel.id === id);
@@ -196,6 +209,9 @@ async function selectChannel(id) {
 }
 
 async function selectDm(id) {
+    if (state.voice.channelId) {
+        await leaveVoice(state.voice.channelId);
+    }
     state.mode = 'dm';
     state.channel = null;
     state.dm = state.dms.find((thread) => thread.id === id);
@@ -219,22 +235,33 @@ function renderVoiceChannel() {
         ? participants.map((user) => `
             <li>
                 ${user.avatar ? `<img src="${user.avatar}" alt="">` : '<span class="avatar-fallback"></span>'}
-                <span>${escapeHtml(user.username)}</span>
+                <span>${escapeHtml(user.username)}${user.id === state.user.id ? ' (Ty)' : ''}</span>
             </li>
         `).join('')
         : '<li class="empty-row">Nikt jeszcze nie jest na kanale.</li>';
     const actionLabel = state.channel.in_voice ? 'Opuść kanał' : 'Dołącz głosowo';
+    const mutedLabel = state.voice.muted ? 'Włącz mikrofon' : 'Wycisz mikrofon';
+    const deafenedLabel = state.voice.deafened ? 'Włącz dźwięk' : 'Wycisz dźwięk';
     els.messages.innerHTML = `
         <section class="voice-panel">
             <div>
                 <h2>${escapeHtml(state.channel.name)}</h2>
-                <p>Pokój głosowy z listą aktywnych uczestników.</p>
+                <p>${state.channel.in_voice ? 'Połączono z pokojem głosowym.' : 'Dołącz, aby rozmawiać przez mikrofon.'}</p>
             </div>
-            <button class="btn btn-primary" type="button" id="voiceToggle">${actionLabel}</button>
+            <div class="voice-actions">
+                <button class="btn btn-primary" type="button" id="voiceToggle">${actionLabel}</button>
+                ${state.channel.in_voice ? `<button class="btn btn-secondary" type="button" id="voiceMute">${mutedLabel}</button>` : ''}
+                ${state.channel.in_voice ? `<button class="btn btn-secondary" type="button" id="voiceDeafen">${deafenedLabel}</button>` : ''}
+            </div>
+            ${state.voice.status ? `<p class="voice-status">${escapeHtml(state.voice.status)}</p>` : ''}
             <ul class="voice-participants">${participantItems}</ul>
+            <div id="remoteAudio" class="remote-audio" aria-hidden="true"></div>
         </section>
     `;
     document.querySelector('#voiceToggle').addEventListener('click', () => toggleVoice(state.channel.id, !state.channel.in_voice));
+    document.querySelector('#voiceMute')?.addEventListener('click', toggleMute);
+    document.querySelector('#voiceDeafen')?.addEventListener('click', toggleDeafen);
+    attachRemoteAudioElements();
 }
 
 function openStream(path) {
@@ -386,14 +413,233 @@ async function reportUser(userId) {
 }
 
 async function toggleVoice(channelId, shouldJoin) {
-    const action = shouldJoin ? 'join' : 'leave';
-    const data = await api(`/api/channels/${channelId}/voice/${action}/`, { method: 'POST', body: JSON.stringify({}) });
-    state.channel = data.channel;
-    state.community.channels = state.community.channels.map((channel) => (
-        channel.id === data.channel.id ? data.channel : channel
-    ));
+    if (shouldJoin) await joinVoice(channelId);
+    else await leaveVoice(channelId);
+}
+
+async function joinVoice(channelId) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+        state.voice.status = 'Ta przeglądarka nie udostępnia mikrofonu dla tej strony.';
+        renderVoiceChannel();
+        return;
+    }
+    try {
+        state.voice.status = 'Proszę o dostęp do mikrofonu...';
+        renderVoiceChannel();
+        state.voice.localStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+            },
+            video: false,
+        });
+        const data = await api(`/api/channels/${channelId}/voice/join/`, { method: 'POST', body: JSON.stringify({}) });
+        updateVoiceChannel(data.channel);
+        state.voice.channelId = channelId;
+        state.voice.signalCursor = 0;
+        state.voice.status = 'Łączenie z uczestnikami...';
+        reconcileVoicePeers();
+        startVoicePolling(channelId);
+        renderChannels();
+        renderVoiceChannel();
+    } catch (error) {
+        stopLocalVoice();
+        state.voice.status = error.name === 'NotAllowedError'
+            ? 'Brak zgody na mikrofon. Zezwól na mikrofon w ustawieniach przeglądarki.'
+            : error.message;
+        renderVoiceChannel();
+    }
+}
+
+async function leaveVoice(channelId) {
+    stopVoicePolling();
+    closeVoicePeers();
+    stopLocalVoice();
+    state.voice.channelId = null;
+    state.voice.signalCursor = 0;
+    state.voice.status = '';
+    const data = await api(`/api/channels/${channelId}/voice/leave/`, { method: 'POST', body: JSON.stringify({}) });
+    updateVoiceChannel(data.channel);
     renderChannels();
+    if (state.mode === 'channel' && state.channel?.id === channelId) renderVoiceChannel();
+}
+
+function startVoicePolling(channelId) {
+    stopVoicePolling();
+    pollVoiceState(channelId);
+    state.voice.pollTimer = setInterval(() => pollVoiceState(channelId), 1400);
+}
+
+function stopVoicePolling() {
+    if (state.voice.pollTimer) clearInterval(state.voice.pollTimer);
+    state.voice.pollTimer = null;
+}
+
+async function pollVoiceState(channelId) {
+    if (state.voice.channelId !== channelId) return;
+    try {
+        const data = await api(`/api/channels/${channelId}/voice/state/?after=${state.voice.signalCursor}`);
+        updateVoiceChannel(data.channel);
+        data.signals.forEach((signal) => {
+            state.voice.signalCursor = Math.max(state.voice.signalCursor, signal.id);
+            handleVoiceSignal(signal);
+        });
+        reconcileVoicePeers();
+        if (state.mode === 'channel' && state.channel?.id === channelId) renderVoiceChannel();
+    } catch (error) {
+        state.voice.status = error.message;
+    }
+}
+
+function reconcileVoicePeers() {
+    if (!state.voice.localStream || !state.channel?.voice_participants) return;
+    const activeIds = new Set(state.channel.voice_participants.map((user) => user.id));
+    state.channel.voice_participants
+        .filter((user) => user.id !== state.user.id)
+        .forEach((user) => ensureVoicePeer(user.id, state.user.id < user.id));
+    Object.keys(state.voice.peers).forEach((id) => {
+        if (!activeIds.has(Number(id))) closeVoicePeer(id);
+    });
+}
+
+function ensureVoicePeer(userId, shouldOffer = false) {
+    if (state.voice.peers[userId]) return state.voice.peers[userId].connection;
+    const connection = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+    const peer = { connection, audio: createRemoteAudio(userId), makingOffer: false, pendingCandidates: [] };
+    state.voice.peers[userId] = peer;
+    state.voice.localStream.getTracks().forEach((track) => connection.addTrack(track, state.voice.localStream));
+    connection.onicecandidate = (event) => {
+        if (event.candidate) sendVoiceSignal(userId, 'candidate', event.candidate.toJSON());
+    };
+    connection.ontrack = (event) => {
+        peer.audio.srcObject = event.streams[0];
+        peer.audio.muted = state.voice.deafened;
+        attachRemoteAudioElements();
+    };
+    connection.onconnectionstatechange = () => {
+        if (['failed', 'closed', 'disconnected'].includes(connection.connectionState)) closeVoicePeer(userId);
+    };
+    if (shouldOffer) createVoiceOffer(userId);
+    return connection;
+}
+
+async function createVoiceOffer(userId) {
+    const peer = state.voice.peers[userId];
+    if (!peer || peer.makingOffer) return;
+    try {
+        peer.makingOffer = true;
+        const offer = await peer.connection.createOffer();
+        await peer.connection.setLocalDescription(offer);
+        await sendVoiceSignal(userId, 'offer', peer.connection.localDescription.toJSON());
+    } finally {
+        peer.makingOffer = false;
+    }
+}
+
+async function handleVoiceSignal(signal) {
+    if (signal.sender_id === state.user.id || !state.voice.localStream) return;
+    const connection = ensureVoicePeer(signal.sender_id, false);
+    try {
+        if (signal.type === 'offer') {
+            await connection.setRemoteDescription(new RTCSessionDescription(signal.payload));
+            await flushPendingCandidates(signal.sender_id);
+            const answer = await connection.createAnswer();
+            await connection.setLocalDescription(answer);
+            await sendVoiceSignal(signal.sender_id, 'answer', connection.localDescription.toJSON());
+        } else if (signal.type === 'answer') {
+            if (connection.signalingState !== 'stable') {
+                await connection.setRemoteDescription(new RTCSessionDescription(signal.payload));
+                await flushPendingCandidates(signal.sender_id);
+            }
+        } else if (signal.type === 'candidate') {
+            if (connection.remoteDescription) {
+                await connection.addIceCandidate(new RTCIceCandidate(signal.payload));
+            } else {
+                state.voice.peers[signal.sender_id].pendingCandidates.push(signal.payload);
+            }
+        }
+        state.voice.status = 'Połączono. Możesz rozmawiać.';
+    } catch (error) {
+        state.voice.status = `Problem z połączeniem głosowym: ${error.message}`;
+    }
+}
+
+async function flushPendingCandidates(userId) {
+    const peer = state.voice.peers[userId];
+    if (!peer) return;
+    while (peer.pendingCandidates.length) {
+        await peer.connection.addIceCandidate(new RTCIceCandidate(peer.pendingCandidates.shift()));
+    }
+}
+
+function sendVoiceSignal(recipientId, type, payload) {
+    return api(`/api/channels/${state.voice.channelId}/voice/signal/`, {
+        method: 'POST',
+        body: JSON.stringify({ recipient_id: recipientId, type, payload }),
+    });
+}
+
+function updateVoiceChannel(channel) {
+    state.channel = channel;
+    state.community.channels = state.community.channels.map((item) => (
+        item.id === channel.id ? channel : item
+    ));
+}
+
+function toggleMute() {
+    state.voice.muted = !state.voice.muted;
+    state.voice.localStream?.getAudioTracks().forEach((track) => {
+        track.enabled = !state.voice.muted;
+    });
     renderVoiceChannel();
+}
+
+function toggleDeafen() {
+    state.voice.deafened = !state.voice.deafened;
+    Object.values(state.voice.peers).forEach((peer) => {
+        peer.audio.muted = state.voice.deafened;
+    });
+    renderVoiceChannel();
+}
+
+function createRemoteAudio(userId) {
+    const audio = document.createElement('audio');
+    audio.id = `voiceAudio-${userId}`;
+    audio.autoplay = true;
+    audio.playsInline = true;
+    audio.controls = false;
+    audio.muted = state.voice.deafened;
+    return audio;
+}
+
+function attachRemoteAudioElements() {
+    const container = document.querySelector('#remoteAudio');
+    if (!container) return;
+    Object.values(state.voice.peers).forEach((peer) => {
+        if (!container.contains(peer.audio)) container.append(peer.audio);
+    });
+}
+
+function closeVoicePeer(userId) {
+    const peer = state.voice.peers[userId];
+    if (!peer) return;
+    peer.connection.close();
+    peer.audio.remove();
+    delete state.voice.peers[userId];
+}
+
+function closeVoicePeers() {
+    Object.keys(state.voice.peers).forEach((userId) => closeVoicePeer(userId));
+}
+
+function stopLocalVoice() {
+    state.voice.localStream?.getTracks().forEach((track) => track.stop());
+    state.voice.localStream = null;
+    state.voice.muted = false;
+    state.voice.deafened = false;
 }
 
 async function startDm(userId) {

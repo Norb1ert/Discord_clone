@@ -11,7 +11,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
 from .forms import ProfileForm, SignUpForm
-from .models import Channel, Community, DirectThread, Membership, Message, Profile, Reaction, Role, UserReport, VoicePresence
+from .models import Channel, Community, DirectThread, Membership, Message, Profile, Reaction, Role, UserReport, VoicePresence, VoiceSignal
 
 
 def signup_view(request):
@@ -274,6 +274,7 @@ def join_voice_channel(request, channel_id):
         return JsonResponse({'error': 'Zablokowany uzytkownik nie moze dolaczac do kanalow glosowych.'}, status=403)
     channel.members.add(request.user)
     VoicePresence.objects.filter(user=request.user, channel__community=channel.community).delete()
+    clear_voice_signals(channel, request.user)
     VoicePresence.objects.get_or_create(channel=channel, user=request.user)
     return JsonResponse({'channel': serialize_channel(channel, request.user)})
 
@@ -285,7 +286,51 @@ def leave_voice_channel(request, channel_id):
     if channel.type != Channel.VOICE:
         return JsonResponse({'error': 'To nie jest kanal glosowy.'}, status=400)
     VoicePresence.objects.filter(channel=channel, user=request.user).delete()
+    clear_voice_signals(channel, request.user)
     return JsonResponse({'channel': serialize_channel(channel, request.user)})
+
+
+@login_required
+@require_GET
+def voice_state(request, channel_id):
+    channel = get_visible_channel(request.user, channel_id)
+    if channel.type != Channel.VOICE:
+        return JsonResponse({'error': 'To nie jest kanal glosowy.'}, status=400)
+    after = int(request.GET.get('after', 0) or 0)
+    signals = VoiceSignal.objects.filter(
+        channel=channel,
+        recipient=request.user,
+        id__gt=after,
+    ).select_related('sender').order_by('id')[:80]
+    return JsonResponse({
+        'channel': serialize_channel(channel, request.user),
+        'signals': [serialize_voice_signal(signal) for signal in signals],
+    })
+
+
+@login_required
+@require_POST
+def voice_signal(request, channel_id):
+    channel = get_visible_channel(request.user, channel_id)
+    if channel.type != Channel.VOICE:
+        return JsonResponse({'error': 'To nie jest kanal glosowy.'}, status=400)
+    if not VoicePresence.objects.filter(channel=channel, user=request.user).exists():
+        return JsonResponse({'error': 'Dolacz do kanalu glosowego przed wyslaniem sygnalu.'}, status=403)
+    payload = read_payload(request)
+    recipient = get_object_or_404(User, id=payload.get('recipient_id'))
+    if not VoicePresence.objects.filter(channel=channel, user=recipient).exists():
+        return JsonResponse({'error': 'Odbiorca nie jest na tym kanale glosowym.'}, status=404)
+    signal_type = payload.get('type')
+    if signal_type not in dict(VoiceSignal.SIGNAL_TYPES):
+        return JsonResponse({'error': 'Nieprawidlowy typ sygnalu.'}, status=400)
+    signal = VoiceSignal.objects.create(
+        channel=channel,
+        sender=request.user,
+        recipient=recipient,
+        signal_type=signal_type,
+        payload=payload.get('payload') or {},
+    )
+    return JsonResponse({'signal': serialize_voice_signal(signal)}, status=201)
 
 
 @login_required
@@ -499,6 +544,16 @@ def serialize_report(report):
     }
 
 
+def serialize_voice_signal(signal):
+    return {
+        'id': signal.id,
+        'type': signal.signal_type,
+        'sender_id': signal.sender_id,
+        'sender': signal.sender.username,
+        'payload': signal.payload,
+    }
+
+
 def serialize_message(message, user):
     reactions = {}
     for reaction in message.reactions.all():
@@ -527,6 +582,10 @@ def mark_online(user, online):
     if profile.is_online != online:
         profile.is_online = online
         profile.save(update_fields=['is_online'])
+
+
+def clear_voice_signals(channel, user):
+    VoiceSignal.objects.filter(channel=channel).filter(Q(sender=user) | Q(recipient=user)).delete()
 
 
 @transaction.atomic

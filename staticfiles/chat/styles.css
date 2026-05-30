@@ -339,8 +339,19 @@ audio {
     color: var(--muted);
 }
 
-.voice-panel > button {
+.voice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.voice-actions > button {
     width: fit-content;
+}
+
+.voice-status {
+    font-size: 13px;
+    color: var(--green);
 }
 
 .voice-participants {
@@ -372,6 +383,10 @@ audio {
 .voice-participants .empty-row {
     display: block;
     color: var(--muted);
+}
+
+.remote-audio {
+    display: none;
 }
 
 .auth-page {
